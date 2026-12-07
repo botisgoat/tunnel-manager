@@ -1,7 +1,7 @@
 {
   "name": "tunnel-manager",
   "productName": "Tunnel Manager",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Open, watch and close SSH tunnels from Windows to your VPS.",
   "main": "src/main.js",
   "license": "MIT",

@@ -4,7 +4,7 @@
 
 Tunnel Manager is a Windows app that opens SSH tunnels from this PC to a server. Each tunnel shows whether it is connecting, up, reconnecting or failed, and why it failed.
 
-![Three tunnels up and the log of one of them](docs/screenshot.png)
+![Four tunnels to one server: three up, one failed because its port is taken](docs/screenshot.png)
 
 ## Install
 
@@ -30,14 +30,27 @@ Start the app:
 npm start
 ```
 
+## Servers
+
+A tunnel connects to a server. The app lists two kinds of server:
+
+- Each `Host` alias in `~/.ssh/config` appears on its own, so if you already use `ssh myserver` in a terminal, there is nothing to set up.
+- A server you add in the app with "Add a server". It has a name, an address, an SSH port, a user and a private key file.
+
+If you have no `~/.ssh/config`, the app starts with "Add a server". You can add more servers later from the server list in the tunnel editor, with "+ Add a server…".
+
+When you add a server, you can tick "Also save it in ~/.ssh/config". The app then adds a `Host` entry for it at the end of that file, so `ssh <name>` works in a terminal too. Before it writes, it copies the file to `config.bak-tunnel-manager`, and it never changes the entries already in it.
+
+The app saves the key file's path. It never opens the key file.
+
+![The "Add a server" form](docs/add-server.png)
+
 ## Tunnels
 
 A tunnel has a name, a server and one or more port forwards. There are two kinds of forward:
 
 - A local forward, `-L`, makes a port on this PC reach a port on the server.
 - A remote forward, `-R`, makes a port on the server reach a port on this PC.
-
-The server is either a `Host` alias from `~/.ssh/config`, such as `myserver`, or a custom host with a user, an SSH port and a private key file. The app saves the key file's path. It never opens the key file.
 
 Each tunnel runs its own copy of `C:\WINDOWS\System32\OpenSSH\ssh.exe`, so you can start and stop each tunnel on its own. Every ssh.exe gets these options:
 
@@ -49,7 +62,7 @@ When a connection drops, the app reconnects after 2, 4, 8 and 15 seconds, then e
 
 The app checks each local port before it starts a tunnel. It does this because the Windows ssh.exe can bind a port that another program already uses.
 
-Tunnels are saved in `%APPDATA%\TunnelManager\profiles.json` and load when the app opens. You can set a tunnel to start when the app opens.
+Tunnels and the servers you add are saved in `%APPDATA%\TunnelManager\profiles.json` and load when the app opens. You can set a tunnel to start when the app opens.
 
 ## Using a tunnel
 
@@ -128,8 +141,8 @@ $env:TM_EXE = "$PWD\dist\win-unpacked\Tunnel Manager.exe"; npm run test:e2e
 | --- | --- |
 | `src/main.js` | Opens the window and the tray, handles requests from the window and stops tunnels on quit |
 | `src/tunnels.js` | Starts and watches ssh.exe, reconnects and stops leftover tunnels |
-| `src/sshconfig.js` | Reads host aliases from `~/.ssh/config` |
-| `src/store.js` | Loads and saves tunnels and settings |
+| `src/sshconfig.js` | Reads host aliases from `~/.ssh/config` and adds new ones |
+| `src/store.js` | Loads and saves tunnels, servers and settings |
 | `src/renderer/` | The window's HTML, CSS and JavaScript |
 | `scripts/make-icons.py` | Draws the app icon and the tray icons |
 

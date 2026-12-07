@@ -5,10 +5,12 @@ const S = {
   tunnels: [],
   states: {},
   aliases: [],
+  servers: [],
   selected: null,
-  mode: 'idle', // idle | detail | edit
+  mode: 'idle', // idle | detail | edit | server
   draft: null,
   errors: [],
+  server: null, // the server form: { draft, errors, addToConfig, back }
   confirmDelete: false,
 };
 
@@ -36,10 +38,22 @@ const tunnelOf = (id) => S.tunnels.find((t) => t.id === id);
 const running = (st) => ['up', 'connecting', 'retrying', 'stopping'].includes(st.status);
 const STATUS_LABEL = { up: 'up', connecting: 'connecting', retrying: 'reconnecting', failed: 'failed', stopped: 'stopped', stopping: 'stopping' };
 
+const serverOf = (id) => S.servers.find((x) => x.id === id);
+
 function hostLabel(t) {
   const c = t.conn;
-  if (c.mode === 'alias') return c.alias || 'no alias';
-  return c.user ? `${c.user}@${c.host}` : c.host || 'no host';
+  if (c.mode === 'alias') return c.alias || 'no server';
+  if (c.mode === 'server') return (serverOf(c.serverId) || {}).name || 'no server';
+  return c.user ? `${c.user}@${c.host}` : c.host || 'no server';
+}
+
+// "user@host:port" for an alias or a saved server, for hints and details.
+function address(user, host, port) {
+  return `${user ? user + '@' : ''}${host}${port && Number(port) !== 22 ? ':' + port : ''}`;
+}
+
+function errorText(e) {
+  return String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
 function duration(ms) {
@@ -162,9 +176,13 @@ function renderSummary() {
 
 function renderEmptyActions() {
   const box = $('#emptyActions');
+  const targets = [...S.aliases.map((a) => ({ label: a.alias, value: `alias:${a.alias}` })), ...S.servers.map((x) => ({ label: x.name, value: `server:${x.id}` }))];
+  $('#emptyText').textContent = targets.length
+    ? 'A tunnel makes a port on your server reachable on this PC, or the other way round.'
+    : 'Start by adding your server: its address, your user name and your SSH key file. Then add a tunnel to it.';
   box.replaceChildren(
-    ...S.aliases.slice(0, 3).map((a) => h('button', { class: 'btn primary', onclick: () => openEditor(null, a.alias) }, `New tunnel to ${a.alias}`)),
-    h('button', { class: `btn${S.aliases.length ? '' : ' primary'}`, onclick: () => openEditor() }, S.aliases.length ? 'Other host' : 'New tunnel'),
+    ...targets.slice(0, 3).map((x) => h('button', { class: 'btn primary', onclick: () => openEditor(null, x.value) }, `New tunnel to ${x.label}`)),
+    h('button', { class: `btn${targets.length ? '' : ' primary'}`, onclick: () => openServerForm(null, 'new-tunnel') }, 'Add a server'),
   );
 }
 
@@ -198,6 +216,7 @@ function waitFor(id, statuses, ms = 8000) {
 
 function renderPanel() {
   if (S.mode === 'edit') return renderEditor();
+  if (S.mode === 'server') return renderServerForm();
   const t = S.selected && tunnelOf(S.selected);
   if (S.mode === 'detail' && t) return renderDetail(t);
   panel.replaceChildren(
@@ -211,7 +230,13 @@ function renderDetail(t) {
   const st = stateOf(t.id);
   const c = t.conn;
   const alias = c.mode === 'alias' ? S.aliases.find((a) => a.alias === c.alias) : null;
-  const keyText = c.keyPath || (alias && alias.identityFile ? `${alias.identityFile} (from ssh config)` : 'ssh default keys');
+  const server = c.mode === 'server' ? serverOf(c.serverId) : null;
+  const keyText = (server && server.keyPath) || c.keyPath || (alias && alias.identityFile ? `${alias.identityFile} (from ssh config)` : 'ssh default keys');
+  const hostText = alias
+    ? `${alias.alias}  →  ${address(alias.user, alias.hostName || alias.alias, alias.port)}`
+    : server
+      ? `${server.name}  →  ${address(server.user, server.host, server.port)}`
+      : `${hostLabel(t)} (missing)`;
   const logList = h('ul', { class: 'log', id: 'log', 'aria-label': 'Connection log' });
   panel.replaceChildren(
     h('div', {},
@@ -223,7 +248,7 @@ function renderDetail(t) {
       h('button', { class: 'btn small', onclick: () => duplicate(t) }, 'Duplicate'),
       h('button', { class: 'btn small', onclick: async () => { await tm.copyCommand(t); toast('ssh command copied'); } }, 'Copy command')),
     h('dl', { class: 'kv' },
-      h('dt', {}, 'Host'), h('dd', {}, c.mode === 'alias' ? `${c.alias}${alias && alias.hostName ? `  →  ${alias.user ? alias.user + '@' : ''}${alias.hostName}${alias.port ? ':' + alias.port : ''}` : ''}` : `${hostLabel(t)}${c.port ? ':' + c.port : ''}`),
+      h('dt', {}, 'Server'), h('dd', {}, hostText),
       h('dt', {}, 'Key file'), h('dd', {}, keyText),
       h('dt', {}, 'Forwards'), h('dd', {}, t.forwards.map((f) => (f.type === 'R' ? `server :${f.remotePort} → pc ${f.target}:${f.localPort}` : `pc :${f.localPort} → server ${f.target}:${f.remotePort}`)).join('\n')),
       h('dt', {}, 'Reconnect'), h('dd', {}, t.autoReconnect ? 'automatic' : 'off'),
@@ -260,20 +285,26 @@ async function remove(id) {
 
 /* ---------------- editor ---------------- */
 
-function blankTunnel(alias) {
-  const a = alias || (S.aliases[0] && S.aliases[0].alias) || '';
+// target is "alias:<name>" or "server:<id>"; without one, the first server.
+function connFor(target) {
+  const first = S.aliases[0] ? `alias:${S.aliases[0].alias}` : S.servers[0] ? `server:${S.servers[0].id}` : '';
+  const [kind, value] = (target || first).split(/:(.*)/);
+  return kind === 'server' ? { mode: 'server', serverId: value, alias: '', keyPath: '' } : { mode: 'alias', alias: value || '', serverId: '', keyPath: '' };
+}
+
+function blankTunnel(target) {
   return {
     id: null,
     name: '',
-    conn: { mode: a ? 'alias' : 'manual', alias: a, host: '', user: '', port: 22, keyPath: '', acceptNew: true },
+    conn: connFor(target),
     forwards: [{ type: 'L', localPort: '', remotePort: '', target: '127.0.0.1' }],
     autoReconnect: true,
     startOnLaunch: false,
   };
 }
 
-function openEditor(t, alias) {
-  S.draft = t ? JSON.parse(JSON.stringify(t)) : blankTunnel(alias);
+function openEditor(t, target) {
+  S.draft = t ? JSON.parse(JSON.stringify(t)) : blankTunnel(target);
   S.errors = [];
   S.mode = 'edit';
   renderPanel();
@@ -300,9 +331,7 @@ function suggestName(d) {
 function validateDraft(d) {
   const errs = [];
   const port = (v) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= 65535;
-  if (d.conn.mode === 'alias' && !d.conn.alias) errs.push('Choose a host from your ssh config, or switch to Custom host.');
-  if (d.conn.mode === 'manual' && !d.conn.host.trim()) errs.push('Enter the server address.');
-  if (d.conn.mode === 'manual' && d.conn.port !== '' && !port(d.conn.port)) errs.push('SSH port must be a number from 1 to 65535.');
+  if ((d.conn.mode === 'alias' && !d.conn.alias) || (d.conn.mode === 'server' && !serverOf(d.conn.serverId))) errs.push('Choose a server, or add one.');
   if (!d.forwards.length) errs.push('Add at least one port forward.');
   d.forwards.forEach((f, i) => {
     if (!port(f.localPort) || !port(f.remotePort)) errs.push(`Forward ${i + 1}: both ports must be numbers from 1 to 65535.`);
@@ -344,26 +373,31 @@ function renderEditor() {
   const set = (fn) => (e) => { fn(e.target.value, e); };
   const alias = S.aliases.find((a) => a.alias === c.alias);
 
-  const hostFields = c.mode === 'alias'
-    ? [
-      S.aliases.length
-        ? h('label', { class: 'field' }, 'Host alias',
-          h('select', { class: 'mono', name: 'alias', onchange: set((v) => { c.alias = v; renderEditor(); }) },
-            S.aliases.map((a) => h('option', { value: a.alias, selected: a.alias === c.alias }, a.alias))))
-        : h('p', { class: 'hint warn' }, 'No host aliases found in ~/.ssh/config. Use Custom host instead.'),
-      alias ? h('p', { class: 'hint' }, `${alias.user ? alias.user + '@' : ''}${alias.hostName || alias.alias}${alias.port ? ' port ' + alias.port : ''}${alias.identityFile ? ' · key from config' : ''}`) : null,
-    ]
-    : [
-      h('div', { class: 'grid2' },
-        h('label', { class: 'field' }, 'Server address', h('input', { type: 'text', class: 'mono', name: 'host', value: c.host, placeholder: '203.0.113.10', spellcheck: 'false', oninput: set((v) => { c.host = v; }) })),
-        h('label', { class: 'field' }, 'SSH port', h('input', { type: 'number', class: 'mono', name: 'port', value: c.port, min: 1, max: 65535, oninput: set((v) => { c.port = v === '' ? '' : Number(v); }) }))),
-      h('label', { class: 'field' }, 'User', h('input', { type: 'text', class: 'mono', name: 'user', value: c.user, placeholder: 'ubuntu', spellcheck: 'false', oninput: set((v) => { c.user = v; }) })),
-      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: c.acceptNew, onchange: (e) => { c.acceptNew = e.target.checked; } }),
-        h('span', {}, 'Trust the server key on first connect', h('small', {}, 'Saves a new host key to known_hosts. A changed key is still refused.'))),
-    ];
+  const server = c.mode === 'server' ? serverOf(c.serverId) : null;
+  const current = c.mode === 'server' ? `server:${c.serverId}` : c.alias ? `alias:${c.alias}` : '';
+  const hasServers = S.aliases.length + S.servers.length > 0;
+  const picker = hasServers
+    ? h('label', { class: 'field' }, 'Server',
+      h('select', { class: 'mono', name: 'server', onchange: (e) => {
+        if (e.target.value === 'new') return openServerForm(null, 'tunnel');
+        Object.assign(c, connFor(e.target.value));
+        renderEditor();
+      } },
+      S.aliases.length ? h('optgroup', { label: 'From ~/.ssh/config' }, S.aliases.map((a) => h('option', { value: `alias:${a.alias}`, selected: current === `alias:${a.alias}` }, a.alias))) : null,
+      S.servers.length ? h('optgroup', { label: 'Saved in this app' }, S.servers.map((x) => h('option', { value: `server:${x.id}`, selected: current === `server:${x.id}` }, x.name))) : null,
+      h('option', { value: 'new' }, '+ Add a server…')))
+    : h('div', { class: 'no-server' },
+      h('p', { class: 'hint' }, 'No servers yet. Add one with its address, your user name and your key file.'),
+      h('button', { type: 'button', class: 'btn small primary', onclick: () => openServerForm(null, 'tunnel') }, 'Add a server'));
+  const hostFields = [
+    picker,
+    alias ? h('p', { class: 'hint' }, `${address(alias.user, alias.hostName || alias.alias, alias.port)}${alias.identityFile ? ' · key from ssh config' : ''}`) : null,
+    server ? h('p', { class: 'hint row-hint' }, `${address(server.user, server.host, server.port)}${server.keyPath ? ' · key file set' : ''}`,
+      h('button', { type: 'button', class: 'link', onclick: () => openServerForm(server, 'tunnel') }, 'Edit server')) : null,
+  ];
 
   const keyBox = h('div', { class: 'keypick' },
-    h('span', { class: `path${c.keyPath ? '' : ' empty-path'}`, title: c.keyPath || '' }, c.keyPath || (c.mode === 'alias' ? 'Use the key from ssh config' : 'No key chosen')),
+    h('span', { class: `path${c.keyPath ? '' : ' empty-path'}`, title: c.keyPath || '' }, c.keyPath || 'Use the key from ssh config'),
     h('button', { class: 'btn small', type: 'button', onclick: async () => { const p = await tm.pickKey(); if (p) { c.keyPath = p; renderEditor(); } } }, 'Choose…'),
     c.keyPath ? h('button', { class: 'btn small ghost', type: 'button', onclick: () => { c.keyPath = ''; renderEditor(); } }, 'Clear') : null);
 
@@ -385,12 +419,8 @@ function renderEditor() {
       h('label', { class: 'field' }, 'Name', h('input', { type: 'text', name: 'name', value: d.name, placeholder: suggestName(d) || 'Jupyter on the VPS', maxlength: 60, oninput: set((v) => { d.name = v; panel.querySelector('h2').textContent = v || 'Untitled tunnel'; }) })),
       h('fieldset', {},
         h('legend', {}, 'Server'),
-        h('div', { class: 'seg', role: 'group', 'aria-label': 'Host source' },
-          h('button', { type: 'button', 'aria-pressed': String(c.mode === 'alias'), onclick: () => { c.mode = 'alias'; if (!c.alias && S.aliases[0]) c.alias = S.aliases[0].alias; renderEditor(); } }, 'From ssh config'),
-          h('button', { type: 'button', 'aria-pressed': String(c.mode === 'manual'), onclick: () => { c.mode = 'manual'; renderEditor(); } }, 'Custom host')),
         hostFields,
-        h('div', { class: 'field' }, h('span', { class: 'hint' }, c.mode === 'alias' ? 'Key file (optional, overrides the alias)' : 'Private key file'), keyBox),
-        h('p', { class: 'hint' }, 'Only the file path is saved. The key itself is never read or copied.')),
+        c.mode === 'alias' && c.alias ? h('div', { class: 'field' }, h('span', { class: 'hint' }, 'Key file (optional, overrides the one in ssh config)'), keyBox) : null),
       h('fieldset', {},
         h('legend', {}, 'Port forwards'),
         fwds,
@@ -415,6 +445,7 @@ async function boot() {
   S.tunnels = snap.tunnels;
   S.states = snap.states;
   S.aliases = snap.aliases;
+  S.servers = snap.servers || [];
   $('#sshInfo').textContent = `${snap.sshFound ? snap.sshPath : 'ssh.exe not found: install the Windows OpenSSH client'}  ·  ${snap.aliases.length} host alias${snap.aliases.length === 1 ? '' : 'es'} in ~/.ssh/config`;
   if (!snap.sshFound) showNotice('OpenSSH client not found at C:\\WINDOWS\\System32\\OpenSSH\\ssh.exe. Add it in Settings > System > Optional features.');
   if (snap.cleaned && snap.cleaned.length) cleanedNotice(snap.cleaned);
@@ -469,6 +500,7 @@ $('#closeToTray').addEventListener('change', async (e) => {
 });
 tm.onSettings((st) => { $('#closeToTray').checked = st.closeToTray; });
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && S.mode === 'server') { closeServerForm(); return; }
   if (e.key === 'Escape' && S.mode === 'edit') { S.mode = S.selected ? 'detail' : 'idle'; renderPanel(); }
   if (e.key === 'n' && e.ctrlKey) { e.preventDefault(); openEditor(); }
 });
@@ -482,3 +514,125 @@ setInterval(() => {
 }, 1000);
 
 boot();
+
+/* ---------------- server form ---------------- */
+
+// back: 'tunnel' returns to the tunnel editor, 'new-tunnel' opens a new
+// tunnel for the saved server, anything else goes back to the list.
+function openServerForm(server, back) {
+  S.server = {
+    draft: server ? { ...server } : { id: null, name: '', host: '', user: '', port: 22, keyPath: '', acceptNew: true },
+    errors: [],
+    addToConfig: false,
+    back,
+    confirmDelete: false,
+  };
+  S.mode = 'server';
+  renderPanel();
+  const first = panel.querySelector('input[name=serverName]');
+  if (first) first.focus();
+}
+
+function closeServerForm(target) {
+  const back = S.server.back;
+  S.server = null;
+  if (back === 'tunnel' && S.draft) {
+    if (target) Object.assign(S.draft.conn, connFor(target));
+    S.mode = 'edit';
+    return renderPanel();
+  }
+  if (back === 'new-tunnel' && target) return openEditor(null, target);
+  S.mode = S.selected ? 'detail' : 'idle';
+  renderPanel();
+}
+
+function validateServer(d, addToConfig) {
+  const errs = [];
+  const taken = [...S.aliases.map((a) => a.alias), ...S.servers.filter((x) => x.id !== d.id).map((x) => x.name)].map((n) => n.toLowerCase());
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(d.name)) errs.push('Give the server a short name: letters, numbers, dots, dashes or underscores, no spaces.');
+  else if (taken.includes(d.name.toLowerCase())) errs.push(`The name "${d.name}" is already used${addToConfig ? ' in ~/.ssh/config or the app' : ''}.`);
+  if (!d.host.trim()) errs.push('Enter the server address, an IP address or a domain name.');
+  if (!(Number.isInteger(Number(d.port)) && Number(d.port) >= 1 && Number(d.port) <= 65535)) errs.push('SSH port must be a number from 1 to 65535. The usual port is 22.');
+  if (!d.user.trim()) errs.push('Enter the user name you log in with.');
+  if (!d.keyPath) errs.push('Choose your private key file.');
+  return errs;
+}
+
+async function saveServerDraft() {
+  const f = S.server;
+  const d = f.draft;
+  d.name = d.name.trim();
+  f.errors = validateServer(d, f.addToConfig);
+  if (f.errors.length) return renderServerForm();
+  try {
+    if (f.addToConfig && !d.id) {
+      S.aliases = await tm.addAlias(d);
+      toast(`Added Host ${d.name} to ~/.ssh/config`);
+      renderEmptyActions();
+      return closeServerForm(`alias:${d.name}`);
+    }
+    const saved = await tm.saveServer(d);
+    const i = S.servers.findIndex((x) => x.id === saved.id);
+    if (i >= 0) S.servers[i] = saved;
+    else S.servers.push(saved);
+    toast(i >= 0 ? 'Server saved' : `Added server ${saved.name}`);
+    renderList();
+    renderEmptyActions();
+    closeServerForm(`server:${saved.id}`);
+  } catch (e) {
+    f.errors = [errorText(e)];
+    renderServerForm();
+  }
+}
+
+async function deleteServer(id) {
+  try {
+    await tm.removeServer(id);
+    S.servers = S.servers.filter((x) => x.id !== id);
+    if (S.draft && S.draft.conn.mode === 'server' && S.draft.conn.serverId === id) Object.assign(S.draft.conn, connFor());
+    toast('Server deleted');
+    renderEmptyActions();
+    closeServerForm();
+  } catch (e) {
+    S.server.errors = [errorText(e)];
+    S.server.confirmDelete = false;
+    renderServerForm();
+  }
+}
+
+function renderServerForm() {
+  const f = S.server;
+  const d = f.draft;
+  const isNew = !d.id;
+  const set = (fn) => (e) => { fn(e.target.value, e); };
+  const keyBox = h('div', { class: 'keypick' },
+    h('span', { class: `path${d.keyPath ? '' : ' empty-path'}`, title: d.keyPath || '' }, d.keyPath || 'No key chosen'),
+    h('button', { class: 'btn small', type: 'button', onclick: async () => { const p = await tm.pickKey(); if (p) { d.keyPath = p; renderServerForm(); } } }, 'Choose…'));
+
+  panel.replaceChildren(
+    h('div', {}, h('p', { class: 'eyebrow' }, isNew ? 'New server' : 'Edit server'), h('h2', {}, d.name || 'Your server')),
+    h('p', {}, isNew ? 'Save the details once, then pick this server for any tunnel.' : 'Tunnels that use this server pick up the changes the next time they start.'),
+    h('form', { class: 'form', onsubmit: (e) => { e.preventDefault(); saveServerDraft(); } },
+      h('fieldset', {},
+        h('label', { class: 'field' }, 'Name', h('input', { type: 'text', class: 'mono', name: 'serverName', value: d.name, placeholder: 'myserver', maxlength: 40, spellcheck: 'false', oninput: set((v) => { d.name = v; panel.querySelector('h2').textContent = v || 'Your server'; }) }),
+          h('span', { class: 'hint' }, 'A short label for this server, without spaces.')),
+        h('div', { class: 'grid2' },
+          h('label', { class: 'field' }, 'Server address', h('input', { type: 'text', class: 'mono', name: 'host', value: d.host, placeholder: '203.0.113.10', spellcheck: 'false', oninput: set((v) => { d.host = v; }) })),
+          h('label', { class: 'field' }, 'SSH port', h('input', { type: 'number', class: 'mono', name: 'port', value: d.port, min: 1, max: 65535, oninput: set((v) => { d.port = v === '' ? '' : Number(v); }) }))),
+        h('label', { class: 'field' }, 'User', h('input', { type: 'text', class: 'mono', name: 'user', value: d.user, placeholder: 'ubuntu', spellcheck: 'false', oninput: set((v) => { d.user = v; }) })),
+        h('div', { class: 'field' }, h('span', { class: 'hint' }, 'Private key file'), keyBox),
+        h('p', { class: 'hint' }, 'Only the file path is saved. The key itself is never read or copied.'),
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.acceptNew, onchange: (e) => { d.acceptNew = e.target.checked; } }),
+          h('span', {}, 'Trust the server key on first connect', h('small', {}, 'Saves a new host key to known_hosts. A changed key is still refused.'))),
+        isNew ? h('label', { class: 'check' }, h('input', { type: 'checkbox', name: 'addToConfig', checked: f.addToConfig, onchange: (e) => { f.addToConfig = e.target.checked; } }),
+          h('span', {}, 'Also save it in ~/.ssh/config', h('small', {}, 'Adds a Host entry, so "ssh <name>" works in a terminal too. A backup of the file is kept as config.bak-tunnel-manager.'))) : null),
+      f.errors.length ? h('ul', { class: 'errors', role: 'alert' }, f.errors.map((e) => h('li', {}, e))) : null,
+      h('div', { class: 'form-actions' },
+        h('button', { type: 'submit', class: 'btn primary' }, isNew ? 'Save server' : 'Save changes'),
+        h('button', { type: 'button', class: 'btn ghost', onclick: () => closeServerForm() }, 'Cancel'),
+        isNew ? null : h('span', { class: 'grow' }),
+        isNew ? null : f.confirmDelete
+          ? h('button', { type: 'button', class: 'btn danger small', onclick: () => deleteServer(d.id) }, 'Delete for good')
+          : h('button', { type: 'button', class: 'btn danger small', onclick: () => { f.confirmDelete = true; renderServerForm(); } }, 'Delete server'))),
+  );
+}

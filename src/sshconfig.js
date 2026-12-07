@@ -83,4 +83,27 @@ function readAliases() {
   return { path: CONFIG_PATH, exists: fs.existsSync(CONFIG_PATH), hosts: [...hosts.values()] };
 }
 
-module.exports = { readAliases, CONFIG_PATH };
+// Appends a Host block to ~/.ssh/config, so `ssh <name>` also works in a
+// terminal. The existing file is copied to config.bak-tunnel-manager first,
+// and nothing already in it is changed.
+function addAlias({ name, host, user, port, keyPath, acceptNew }) {
+  if (readAliases().hosts.some((h) => h.alias.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`~/.ssh/config already has a Host "${name}".`);
+  }
+  fs.mkdirSync(SSH_DIR, { recursive: true });
+  let before = '';
+  if (fs.existsSync(CONFIG_PATH)) {
+    before = fs.readFileSync(CONFIG_PATH, 'utf8');
+    fs.copyFileSync(CONFIG_PATH, CONFIG_PATH + '.bak-tunnel-manager');
+  }
+  const q = (v) => (/\s/.test(v) ? `"${v}"` : v);
+  const lines = ['', '# Added by Tunnel Manager', `Host ${name}`, `    HostName ${host}`];
+  if (user) lines.push(`    User ${user}`);
+  if (port && Number(port) !== 22) lines.push(`    Port ${Number(port)}`);
+  if (keyPath) lines.push(`    IdentityFile ${q(keyPath.replace(/\\/g, '/'))}`, '    IdentitiesOnly yes');
+  if (acceptNew) lines.push('    StrictHostKeyChecking accept-new');
+  const sep = before && !before.endsWith('\n') ? '\n' : '';
+  fs.appendFileSync(CONFIG_PATH, sep + lines.join('\n') + '\n', 'utf8');
+}
+
+module.exports = { readAliases, addAlias, CONFIG_PATH };

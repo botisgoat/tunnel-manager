@@ -32,10 +32,10 @@ function banner(port) {
   });
 }
 
-async function launch() {
+async function launch(extraEnv = {}, dataDir = appData) {
   // TM_EXE points the test at a packaged build, for example dist\win-unpacked\Tunnel Manager.exe.
   const target = process.env.TM_EXE ? { executablePath: process.env.TM_EXE, args: [] } : { args: [ROOT] };
-  const app = await electron.launch({ ...target, cwd: ROOT, env: { ...process.env, APPDATA: appData, TM_TEST: '1', TM_USER_DATA: path.join(appData, 'electron') } });
+  const app = await electron.launch({ ...target, cwd: ROOT, env: { ...process.env, APPDATA: dataDir, TM_TEST: '1', TM_USER_DATA: path.join(dataDir, 'electron'), ...extraEnv } });
   const win = await app.firstWindow();
   await win.setViewportSize({ width: 1180, height: 722 }).catch(() => {});
   await win.waitForSelector('.board-head');
@@ -44,16 +44,25 @@ async function launch() {
 
 const card = (win, name) => win.locator('.card', { has: win.locator('.name', { hasText: name }) });
 
+// Fills and saves the "Add a server" form, which must already be open.
+async function fillServer(win, { name, host, port, user, addToConfig }) {
+  await win.fill('input[name=serverName]', name);
+  await win.fill('input[name=host]', host);
+  await win.fill('input[name=port]', String(port));
+  await win.fill('input[name=user]', user);
+  await win.click('.keypick button:has-text("Choose")');
+  await win.waitForSelector('.keypick .path:not(.empty-path)');
+  if (addToConfig) await win.check('input[name=addToConfig]');
+  await win.click('button[type=submit]:has-text("Save server")');
+  await win.waitForSelector('input[aria-label="Local port"]');
+}
+
 async function addTunnel(win, { name, local, remote, manual }) {
   await win.click('#newTunnel');
   await win.fill('input[name=name]', name);
   if (manual) {
-    await win.click('.seg button:has-text("Custom host")');
-    await win.fill('input[name=host]', manual.host);
-    await win.fill('input[name=port]', String(manual.port));
-    await win.fill('input[name=user]', manual.user);
-    await win.click('.keypick button:has-text("Choose")');
-    await win.waitForSelector('.keypick .path:not(.empty-path)');
+    await win.selectOption('select[name=server]', 'new');
+    await fillServer(win, manual);
   }
   await win.fill('input[aria-label="Local port"]', String(local));
   await win.fill('input[aria-label="Remote port"]', String(remote));
@@ -79,7 +88,7 @@ async function addTunnel(win, { name, local, remote, manual }) {
 
   await addTunnel(win, { name: 'VPS sshd', local: P1, remote: Number(server.port || 22) });
   await addTunnel(win, { name: 'Second tunnel', local: P2, remote: Number(server.port || 22) });
-  await addTunnel(win, { name: 'Custom host + key', local: P3, remote: Number(server.port || 22), manual: { host: server.hostName, port: server.port || 22, user: server.user } });
+  await addTunnel(win, { name: 'Custom host + key', local: P3, remote: Number(server.port || 22), manual: { name: 'testvps', host: server.hostName, port: server.port || 22, user: server.user } });
   ok((await win.locator('.card').count()) === 3, 'three tunnels saved');
 
   for (const n of ['VPS sshd', 'Second tunnel', 'Custom host + key']) await card(win, n).locator('.toggle').click();
@@ -127,7 +136,8 @@ async function addTunnel(win, { name, local, remote, manual }) {
 
   const saved = JSON.parse(fs.readFileSync(path.join(appData, 'TunnelManager', 'profiles.json'), 'utf8'));
   ok(saved.tunnels.length === 4, 'profiles.json holds 4 tunnels');
-  ok(saved.tunnels.find((t) => t.name === 'Custom host + key').conn.keyPath === server.identityFile, 'key stored as a path only');
+  const custom = saved.tunnels.find((t) => t.name === 'Custom host + key');
+  ok(custom.conn.mode === 'server' && saved.servers.find((x) => x.id === custom.conn.serverId).keyPath === server.identityFile, 'tunnel uses the saved server; key stored as a path only');
   ok(!/PRIVATE KEY/.test(JSON.stringify(saved)), 'no key material in profiles.json');
 
   // Close the window the way a user would; every ssh.exe must go with it.
@@ -164,6 +174,52 @@ async function addTunnel(win, { name, local, remote, manual }) {
   ok((await findRun(runId2)).length === 0 && (await banner(P2)) === null, 'quitting from the tray stops the tunnel');
   const saved2 = JSON.parse(fs.readFileSync(path.join(appData, 'TunnelManager', 'profiles.json'), 'utf8'));
   ok(saved2.settings.closeToTray === true, 'tray setting saved');
+
+  // First run for someone with no ~/.ssh/config: a temporary home folder,
+  // so the real config is never touched.
+  console.log('launch 3 (no ssh config: add a server first)');
+  const home = path.join(appData, 'home');
+  const appData3 = path.join(appData, 'appdata3');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(appData3, { recursive: true });
+  ({ app, win } = await launch({ USERPROFILE: home, HOME: home }, appData3));
+  await app.evaluate(({ dialog }, keyPath) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [keyPath] });
+  }, server.identityFile);
+  await win.waitForSelector('#empty:not([hidden])');
+  const emptyButtons = await win.locator('#emptyActions button').allInnerTexts();
+  ok(emptyButtons.length === 1 && emptyButtons[0] === 'Add a server', 'with no servers, the start screen offers "Add a server"');
+  await win.screenshot({ path: path.join(SHOTS, '6-first-run.png') });
+  await win.click('#emptyActions button');
+  await win.waitForSelector('input[name=serverName]');
+  await win.fill('input[name=serverName]', 'my server');
+  await win.click('button[type=submit]:has-text("Save server")');
+  ok(/no spaces/.test(await win.locator('.errors').innerText()), 'server names with spaces are refused');
+  await win.fill('input[name=host]', server.hostName);
+  await win.screenshot({ path: path.join(SHOTS, '7-add-server.png') });
+  await fillServer(win, { name: 'myserver', host: server.hostName, port: server.port || 22, user: server.user, addToConfig: true });
+  ok((await win.inputValue('select[name=server]')) === 'alias:myserver', 'the new server is picked for the new tunnel');
+  await win.fill('input[name=name]', 'First tunnel');
+  await win.fill('input[aria-label="Local port"]', String(P1));
+  await win.fill('input[aria-label="Remote port"]', String(server.port || 22));
+  await win.click('button[type=submit]');
+  await card(win, 'First tunnel').locator('.toggle').click();
+  await card(win, 'First tunnel').and(win.locator('[data-status=up]')).waitFor({ timeout: 30000 });
+  ok(/^SSH-2.0/.test(await banner(P1) || ''), 'tunnel to the newly added server works');
+  const cfg = fs.readFileSync(path.join(home, '.ssh', 'config'), 'utf8');
+  ok(/Host myserver/.test(cfg) && cfg.includes(server.identityFile.replace(/\\/g, '/')), 'Host myserver written to the (temporary) ~/.ssh/config');
+  const runId3 = (await app.evaluate(() => global.__tmTray())).runId;
+  await app.close();
+  await sleep(800);
+  ok((await findRun(runId3)).length === 0, 'no ssh.exe left after the first-run test');
+
+  // Profiles from 1.0 kept the host inside each tunnel; loading moves it to a saved server.
+  const legacy = path.join(appData, 'legacy', 'TunnelManager');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'profiles.json'), JSON.stringify({ version: 1, tunnels: [{ id: 'old1', name: 'Old', conn: { mode: 'manual', host: '203.0.113.10', user: 'u', port: 2222, keyPath: 'C:/k', acceptNew: true }, forwards: [{ type: 'L', localPort: 1, remotePort: 2 }] }] }));
+  const migrated = require('child_process').execFileSync(process.execPath, ['-e', "const s=require('./src/store');console.log(JSON.stringify(s.load()))"], { cwd: ROOT, env: { ...process.env, APPDATA: path.join(appData, 'legacy') } }).toString();
+  const m = JSON.parse(migrated);
+  ok(m.servers.length === 1 && m.servers[0].host === '203.0.113.10' && m.tunnels[0].conn.mode === 'server' && m.tunnels[0].conn.serverId === m.servers[0].id, '1.0 profiles with a custom host load as a saved server');
 
   fs.rmSync(appData, { recursive: true, force: true });
   console.log('E2E PASSED');

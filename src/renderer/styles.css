@@ -246,7 +246,13 @@ input[aria-invalid=true] { border-color: var(--red); }
 .check input { margin: 2px 0 0; accent-color: var(--green); width: 15px; height: 15px; }
 .check span small { display: block; color: var(--overlay); font-size: 11.5px; }
 .errors { margin: 0; padding: 10px 12px 10px 28px; border-radius: 8px; background: color-mix(in srgb, var(--red) 10%, var(--mantle)); color: var(--red); font-size: 12.5px; }
-.form-actions { display: flex; gap: 8px; position: sticky; bottom: -30px; padding: 12px 0 0; background: var(--mantle); }
+.form-actions { display: flex; align-items: center; gap: 8px; position: sticky; bottom: -30px; padding: 12px 0 0; background: var(--mantle); }
+.form-actions .grow { flex: 1; }
+.no-server { display: grid; gap: 10px; justify-items: start; padding: 12px; border: 1px dashed var(--surface1); border-radius: 10px; }
+.row-hint { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.row-hint .link { font-size: 11.5px; }
+optgroup { color: var(--overlay); font-style: normal; }
+option { color: var(--text); background: var(--base); }
 
 /* ---------- status bar ---------- */
 .statusbar { display: flex; align-items: center; gap: 16px; padding: 0 14px; background: var(--crust); border-top: 1px solid var(--mantle); font: 400 11px var(--mono); color: var(--overlay); }

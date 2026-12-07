@@ -3,7 +3,7 @@ const { app, BrowserWindow, Tray, Menu, Notification, nativeImage, ipcMain, dial
 const path = require('path');
 const fs = require('fs');
 const store = require('./store');
-const { readAliases } = require('./sshconfig');
+const { readAliases, addAlias } = require('./sshconfig');
 const { TunnelManager, commandLine, killOrphans, SSH_EXE } = require('./tunnels');
 
 // Test runs (TM_TEST=1) get their own Electron profile, so they can run next
@@ -41,9 +41,25 @@ if (!app.requestSingleInstanceLock()) {
     return data.tunnels.find((t) => t.id === id);
   }
 
+  // A tunnel that uses a saved server gets that server's details inline, in
+  // the shape ssh.exe needs.
+  function resolve(t) {
+    if (t.conn.mode !== 'server') return t;
+    const s = data.servers.find((x) => x.id === t.conn.serverId);
+    const conn = s
+      ? { mode: 'manual', host: s.host, user: s.user, port: s.port, keyPath: s.keyPath, acceptNew: s.acceptNew }
+      : { mode: 'manual', host: '', user: '', port: '', keyPath: '', acceptNew: true };
+    return { ...t, conn };
+  }
+
+  function startTunnel(t) {
+    return manager.start(resolve(t), { aliases: aliases.hosts });
+  }
+
   function snapshot() {
     return {
       tunnels: data.tunnels,
+      servers: data.servers,
       states: Object.fromEntries(data.tunnels.map((t) => [t.id, manager.state(t.id)])),
       aliases: aliases.hosts,
       sshConfigPath: aliases.path,
@@ -139,7 +155,7 @@ if (!app.requestSingleInstanceLock()) {
         type: 'checkbox',
         checked: running(st),
         enabled: st.status !== 'stopping',
-        click: () => (running(manager.state(t.id)) ? manager.stop(t.id) : manager.start(t, { aliases: aliases.hosts })),
+        click: () => (running(manager.state(t.id)) ? manager.stop(t.id) : startTunnel(t)),
       };
     });
     tray.setContextMenu(Menu.buildFromTemplate([
@@ -147,7 +163,7 @@ if (!app.requestSingleInstanceLock()) {
       { type: 'separator' },
       ...(items.length ? items : [{ label: 'No tunnels yet', enabled: false }]),
       { type: 'separator' },
-      { label: 'Start all', enabled: data.tunnels.some((t) => !running(manager.state(t.id))), click: () => data.tunnels.forEach((t) => { if (!running(manager.state(t.id))) manager.start(t, { aliases: aliases.hosts }); }) },
+      { label: 'Start all', enabled: data.tunnels.some((t) => !running(manager.state(t.id))), click: () => data.tunnels.forEach((t) => { if (!running(manager.state(t.id))) startTunnel(t); }) },
       { label: 'Stop all', enabled: data.tunnels.some((t) => running(manager.state(t.id))), click: () => data.tunnels.forEach((t) => { if (running(manager.state(t.id))) manager.stop(t.id); }) },
       { type: 'separator' },
       { label: 'Show window', click: showWindow },
@@ -205,13 +221,13 @@ if (!app.requestSingleInstanceLock()) {
 
   ipcMain.handle('tunnel:start', (_e, id) => {
     const t = findTunnel(id);
-    return t ? manager.start(t, { aliases: aliases.hosts }) : null;
+    return t ? startTunnel(t) : null;
   });
 
   ipcMain.handle('tunnel:stop', (_e, id) => manager.stop(id));
 
   ipcMain.handle('tunnel:command', (_e, t) => {
-    const cmd = commandLine(store.clean(t));
+    const cmd = commandLine(resolve(store.clean(t)));
     clipboard.writeText(cmd);
     return cmd;
   });
@@ -231,6 +247,35 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   ipcMain.handle('settings:set', (_e, patch) => setSettings({ closeToTray: !!(patch && patch.closeToTray) }));
+  ipcMain.handle('server:save', (_e, s) => {
+    const clean = store.cleanServer(s);
+    if (!store.NAME_RX.test(clean.name)) throw new Error('Use letters, numbers, dots, dashes or underscores for the server name.');
+    if (data.servers.some((x) => x.id !== clean.id && x.name.toLowerCase() === clean.name.toLowerCase())) throw new Error(`A server named "${clean.name}" already exists.`);
+    const i = data.servers.findIndex((x) => x.id === clean.id);
+    if (i >= 0) data.servers[i] = clean;
+    else data.servers.push(clean);
+    store.save(data);
+    return clean;
+  });
+
+  ipcMain.handle('server:delete', (_e, id) => {
+    const users = data.tunnels.filter((t) => t.conn.mode === 'server' && t.conn.serverId === id);
+    if (users.length) throw new Error(`Used by ${users.map((t) => `"${t.name}"`).join(', ')}. Change those tunnels first.`);
+    data.servers = data.servers.filter((x) => x.id !== id);
+    store.save(data);
+    return true;
+  });
+
+  // Saves the server as a Host alias in ~/.ssh/config instead of in the app.
+  ipcMain.handle('alias:add', (_e, s) => {
+    const clean = store.cleanServer(s);
+    if (!store.NAME_RX.test(clean.name)) throw new Error('Use letters, numbers, dots, dashes or underscores for the server name.');
+    if (data.servers.some((x) => x.name.toLowerCase() === clean.name.toLowerCase())) throw new Error(`A server named "${clean.name}" is already saved in the app.`);
+    addAlias(clean);
+    aliases = readAliases();
+    return aliases.hosts;
+  });
+
   ipcMain.handle('path:exists', (_e, p) => !!p && fs.existsSync(p));
   ipcMain.handle('data:open', () => shell.showItemInFolder(store.FILE));
 
@@ -250,7 +295,7 @@ if (!app.requestSingleInstanceLock()) {
     // Sweep ssh.exe tunnels a crashed earlier run left behind, then autostart.
     cleaned = TEST ? [] : await killOrphans(manager.runId);
     if (cleaned.length) send('app:cleaned', cleaned);
-    for (const t of data.tunnels) if (t.startOnLaunch) manager.start(t, { aliases: aliases.hosts });
+    for (const t of data.tunnels) if (t.startOnLaunch) startTunnel(t);
     powerMonitor.on('resume', () => manager.retryWaiting());
   });
 

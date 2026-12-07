@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const EventEmitter = require('events');
 const fs = require('fs');
 const net = require('net');
+const { CONFIG_PATH } = require('./sshconfig');
 
 const SSH_EXE = 'C:\\WINDOWS\\System32\\OpenSSH\\ssh.exe';
 const MARKER = 'TUNNEL_MANAGER_RUN';
@@ -68,7 +69,7 @@ function validate(profile, aliases) {
     if (!c.alias) problems.push('Choose a host alias.');
     else if (aliases && !aliases.some((a) => a.alias === c.alias)) problems.push(`Alias "${c.alias}" is not in ~/.ssh/config.`);
   } else {
-    if (!c.host) problems.push('Enter a host.');
+    if (!c.host) problems.push('This tunnel has no server. Edit it and choose one.');
     if (c.port && !isPort(Number(c.port))) problems.push('SSH port must be 1 to 65535.');
   }
   // Only checks that the key file exists; its contents are never read.
@@ -81,9 +82,14 @@ function validate(profile, aliases) {
   return problems;
 }
 
-function buildArgs(profile, runId) {
+// display: the command as a person would type it, without -v, the run
+// marker and the -F that points ssh at the config file this app reads.
+function buildArgs(profile, runId, display = false) {
   const c = profile.conn;
-  const args = ['-v', ...BASE_OPTS, '-o', `SetEnv=${MARKER}=${runId}`];
+  const args = display ? [...BASE_OPTS] : ['-v', ...BASE_OPTS, '-o', `SetEnv=${MARKER}=${runId}`];
+  // ssh.exe finds its home folder on its own, which can differ from the one
+  // this app read the alias from, so name the config file outright.
+  if (!display && c.mode === 'alias') args.push('-F', CONFIG_PATH);
   if (c.keyPath) args.push('-i', c.keyPath, '-o', 'IdentitiesOnly=yes');
   if (c.mode !== 'alias') {
     if (c.port) args.push('-p', String(c.port));
@@ -103,9 +109,7 @@ function quote(a) {
 }
 
 function commandLine(profile) {
-  // For display and "copy command": no -v, no marker.
-  const args = buildArgs(profile, 'x').filter((a, i, all) => a !== '-v' && !(a.startsWith(`SetEnv=${MARKER}`)) && !(a === '-o' && all[i + 1] && all[i + 1].startsWith(`SetEnv=${MARKER}`)));
-  return ['ssh', ...args].map(quote).join(' ');
+  return ['ssh', ...buildArgs(profile, '', true)].map(quote).join(' ');
 }
 
 function isNoise(line) {
