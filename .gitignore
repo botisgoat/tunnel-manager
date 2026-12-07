@@ -1,0 +1,4 @@
+node_modules/
+test/screens/
+dist/
+build/icons-preview.png

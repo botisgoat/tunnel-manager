@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'">
+  <title>Tunnel Manager</title>
+  <link rel="stylesheet" href="../../node_modules/@fontsource/space-grotesk/400.css">
+  <link rel="stylesheet" href="../../node_modules/@fontsource/space-grotesk/500.css">
+  <link rel="stylesheet" href="../../node_modules/@fontsource/space-grotesk/700.css">
+  <link rel="stylesheet" href="../../node_modules/@fontsource/jetbrains-mono/400.css">
+  <link rel="stylesheet" href="../../node_modules/@fontsource/jetbrains-mono/700.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="titlebar">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17V11a9 9 0 0 1 18 0v6" /><path d="M7 17v-6a5 5 0 0 1 10 0v6" /><path d="M2 17h20" /><circle cx="12" cy="13.2" r="1.5" class="light" /></svg>
+    <span class="app-name">Tunnel Manager</span>
+    <span class="summary" id="summary"></span>
+  </header>
+
+  <div class="shell">
+    <main class="board">
+      <div class="board-head">
+        <h1>Tunnels</h1>
+        <div class="head-actions">
+          <button class="btn ghost" id="startAll" title="Start every stopped tunnel">Start all</button>
+          <button class="btn ghost" id="stopAll" title="Stop every running tunnel">Stop all</button>
+          <button class="btn primary" id="newTunnel"><span aria-hidden="true">+</span> New tunnel</button>
+        </div>
+      </div>
+      <div class="notice" id="notice" hidden></div>
+      <ul class="list" id="list" aria-label="Tunnels"></ul>
+      <div class="empty" id="empty" hidden>
+        <div class="empty-pipe" aria-hidden="true"><span>this pc</span><i></i><span>server</span></div>
+        <h2>No tunnels yet</h2>
+        <p>A tunnel makes a port on your server reachable on this PC, or the other way round.</p>
+        <div class="empty-actions" id="emptyActions"></div>
+      </div>
+    </main>
+
+    <aside class="panel" id="panel" aria-live="polite"></aside>
+  </div>
+
+  <footer class="statusbar">
+    <span id="sshInfo"></span>
+    <label class="tray-opt" title="When on, closing the window hides it to the tray and the tunnels keep running. Quit from the tray icon."><input type="checkbox" id="closeToTray"> Keep running in tray</label>
+    <button class="link" id="openData">Profiles file</button>
+  </footer>
+
+  <template id="cardTpl">
+    <li class="card" tabindex="0">
+      <div class="card-top">
+        <span class="dot" aria-hidden="true"></span>
+        <h3 class="name"></h3>
+        <span class="status"></span>
+        <span class="grow"></span>
+        <button class="btn toggle"></button>
+      </div>
+      <div class="pipes"></div>
+      <p class="meta"></p>
+    </li>
+  </template>
+
+  <script src="app.js"></script>
+</body>
+</html>

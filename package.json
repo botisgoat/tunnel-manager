@@ -1,0 +1,75 @@
+{
+  "name": "tunnel-manager",
+  "productName": "Tunnel Manager",
+  "version": "1.0.0",
+  "description": "Open, watch and close SSH tunnels from Windows to your VPS.",
+  "main": "src/main.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test:backend": "node test/backend-test.js",
+    "test:e2e": "node test/e2e.js",
+    "icons": "python scripts/make-icons.py",
+    "dist": "electron-builder --win --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.65.2"
+  },
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.1",
+    "@fontsource/space-grotesk": "^5.3.1"
+  },
+  "author": "botisgoat",
+  "build": {
+    "appId": "com.botisgoat.tunnelmanager",
+    "productName": "Tunnel Manager",
+    "copyright": "MIT License, botisgoat",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "TunnelManager-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Tunnel Manager",
+      "artifactName": "TunnelManager-Setup-${version}.exe",
+      "uninstallDisplayName": "Tunnel Manager"
+    },
+    "electronLanguages": [
+      "en-US"
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/botisgoat/tunnel-manager.git"
+  },
+  "homepage": "https://github.com/botisgoat/tunnel-manager"
+}
